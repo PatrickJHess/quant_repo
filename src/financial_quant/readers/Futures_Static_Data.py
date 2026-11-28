@@ -78,6 +78,22 @@ else:
     # Use standard local directory for Jupyter/VSCode
     DEFAULT_CACHE_DIR = Path.cwd() / "cache" / "Futures_Static"
 
+def _finalize_df(df, index_name, start_date=None, end_date=None):
+    out = df.set_index(index_name)
+    if not isinstance(out.index, pd.DatetimeIndex):
+        out.index = pd.to_datetime(out.index, format="mixed")
+    out = out.sort_index()
+
+    if start_date is not None and end_date is not None:
+        return out.loc[start_date:end_date].copy()
+    elif start_date is not None:
+        return out.loc[start_date:].copy()
+    elif end_date is not None:
+        return out.loc[:end_date].copy()
+
+    return out
+
+
 def static_futures_data(
     file_name,
     index_name='Date',
@@ -87,52 +103,34 @@ def static_futures_data(
     force_update=False,
     cache_ttl_hours=24
 ):
-    
-    # 3. Standardize Parquet Filename and cache
+    # 3. Standardize Parquet Filename and cache path
     filename = f"{file_name}.parquet"
-    # Ensure local cache folder exists
     cache_path = Path(cache_dir)
     cache_path.mkdir(parents=True, exist_ok=True)
     file_path = cache_path / filename
 
-    # 4. Check how old the cache file is (if it exists)
+    # 4. Check cache age if file exists
     is_cache_stale = False
     if file_path.exists():
-        # Last modification time number of seconds elapsed since the Unix epoch)
         file_age_seconds = time.time() - file_path.stat().st_mtime
-
-        # Check if ttl is past due
         if file_age_seconds > (cache_ttl_hours * 3600):
             is_cache_stale = True
 
-    # 5. Tier 1: Load Local Cache (If exists, not forced, not stale, and covers required dates)
+    # 5. Tier 1: Load Local Cache if fresh and covers requested date range
     is_out_of_bounds = False
     if file_path.exists() and not force_update and not is_cache_stale:
-        df = pd.read_parquet(file_path).set_index(index_name)
-        if not isinstance(df.index, pd.DatetimeIndex):
-            df.index = pd.to_datetime(df.index)
-        if start_date is not None and df.index.min() > pd.to_datetime(start_date):
-            is_out_of_bounds = True
-        elif end_date is not None and df.index.max() < pd.to_datetime(end_date):
-            is_out_of_bounds = True
+        cached_raw = pd.read_parquet(file_path)
+        prepared_cache = _finalize_df(cached_raw, index_name)
 
+        if start_date is not None and prepared_cache.index.min() > pd.to_datetime(start_date):
+            is_out_of_bounds = True
+        elif end_date is not None and prepared_cache.index.max() < pd.to_datetime(end_date):
+            is_out_of_bounds = True
         else:
             print(f"Loading Parquet data from local cache: {filename}")
-            # Set index first, then slice if start_date / end_date are provided
-            out = df
+            return _finalize_df(cached_raw, index_name, start_date, end_date)
 
-            if start_date is not None and end_date is not None:
-                return out.loc[start_date:end_date].copy()
-            elif start_date is not None:
-                return out.loc[start_date:].copy()
-            elif end_date is not None:
-                return out.loc[:end_date].copy()
-
-            return out
-
-
-    # 6. Tier 2: Cache is stale or forced update from github repo
-    # Determine the reason for logging
+    # 6. Tier 2: Fetch from GitHub when missing, forced, stale, or out of bounds
     if force_update:
         reason = "Force update requested"
     elif is_cache_stale:
@@ -149,85 +147,16 @@ def static_futures_data(
         response = requests.get(github_url, timeout=10)
         response.raise_for_status()
 
-        # Read into Pandas
         df = pd.read_parquet(BytesIO(response.content))
-
-        # Save fresh copy to cache (this automatically resets the file's timestamp)
         df.to_parquet(file_path, index=False)
 
-        # Set index first, then slice if start_date / end_date are provided
-        out = df.set_index(index_name).sort_index()
-
-        # Ensure index is a sorted DatetimeIndex before slicing
-        out = df.set_index(index_name)
-        out.index = pd.to_datetime(out.index, format="%Y-%m-%d")
-        out = out.sort_index() 
-
-        if not isinstance(out.index, pd.DatetimeIndex):
-            out.index = pd.to_datetime(out.index, format="%Y-%m-%d")
-        if start_date is not None and end_date is not None:
-            return out.loc[start_date:end_date].copy()
-        elif start_date is not None:
-            return out.loc[start_date:].copy()
-        elif end_date is not None:
-            return out.loc[:end_date].copy()
-
-        return out
-    except Exception as e:
-        print(f"Error loading Parquet data: {e}")
-        # Fallback: if GitHub fails but we have a stale cache, use it anyway
-        if file_path.exists():
-            print("Falling back to stale local cache due to download error.")
-            return pd.read_parquet(file_path).set_index(index_name)
-    return None
-
-    # 6. Tier 2: Cache is stale or forced update from github repo
-    # Determine the reason for logging
-    if force_update:
-        reason = "Force update requested"
-    elif is_cache_stale:
-        reason = f"Cache older than {cache_ttl_hours} hours"
-    elif is_out_of_bounds:
-        reason = "Requested dates outside local cache range"
-    else:
-        reason = "Not found in cache"
-
-    print(f"Fetching Parquet data from GitHub ({reason}): {filename}")
-
-    github_url = f"{GITHUB_RAW_BASE_URL}/{filename}"
-    try:
-        response = requests.get(github_url, timeout=10)
-        response.raise_for_status()
-
-        # Read into Pandas
-        df = pd.read_parquet(BytesIO(response.content))
-
-        # Save fresh copy to cache (this automatically resets the file's timestamp)
-        df.to_parquet(file_path, index=False)
-
-        # Set index first, then slice if start_date / end_date are provided
-        out = df.set_index(index_name).sort_index()
-
-        # Ensure index is a sorted DatetimeIndex before slicing
-        out = df.set_index(index_name)
-        out.index = pd.to_datetime(out.index, format="%Y-%m-%d")
-        out = out.sort_index() 
-
-        if not isinstance(out.index, pd.DatetimeIndex):
-            out.index = pd.to_datetime(out.index, format="%Y-%m-%d")
-        if start_date is not None and end_date is not None:
-            return out.loc[start_date:end_date].copy()
-        elif start_date is not None:
-            return out.loc[start_date:].copy()
-        elif end_date is not None:
-            return out.loc[:end_date].copy()
-
-        return out
+        return _finalize_df(df, index_name, start_date, end_date)
 
     except Exception as e:
         print(f"Error loading Parquet data: {e}")
-        # Fallback: if GitHub fails but we have a stale cache, use it anyway
         if file_path.exists():
             print("Falling back to stale local cache due to download error.")
-            return pd.read_parquet(file_path).set_index(index_name)
+            stale_raw = pd.read_parquet(file_path)
+            return _finalize_df(stale_raw, index_name, start_date, end_date)
+
     return None
