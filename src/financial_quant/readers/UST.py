@@ -1,14 +1,12 @@
 import sys
-import requests
-import pandas as pd
+from datetime import date, datetime
 from io import BytesIO
 from pathlib import Path
-from datetime import datetime, date
 
+import pandas as pd
+import requests
 
-
-
-# GITHUB_RAW_BASE_URL = (
+GITHUB_RAW_BASE_URL = (
     "https://raw.githubusercontent.com/PatrickJHess/Static_Data_Repo/main/UST"
 )
 
@@ -37,7 +35,7 @@ def _make_date(date_value) -> date | None:
 def UST_Data(
     start_date=date(2025, 1, 2),
     end_date=None,
-    name: str = "T-Bill",
+    name: str = "Daily_T_Bills",
     cache_dir: Path | None = None,
 ) -> pd.DataFrame:
     """Fetch historical UST rate data from local/Drive Parquet cache or GitHub repo."""
@@ -80,5 +78,3 @@ def UST_Data(
         df = df.set_index(pd.to_datetime(df["Date"])).sort_index()
 
     return df.loc[str(start_d) : str(end_d)].copy()
-
-
