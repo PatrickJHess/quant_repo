@@ -8,104 +8,77 @@ from datetime import datetime, date
 
 
 
-# 1. Define repo configuration
-GITHUB_RAW_BASE_URL = "https://raw.githubusercontent.com/PatrickJHess/Static_Data_Repo/main/UST"
+# GITHUB_RAW_BASE_URL = (
+    "https://raw.githubusercontent.com/PatrickJHess/Static_Data_Repo/main/UST"
+)
 
-# 2. Environment-Aware Cache Routing with Google Drive
-if 'google.colab' in sys.modules:
-    from google.colab import drive
-    # Mount Google Drive (will prompt for authorization if not already mounted)
-    drive.mount('/content/drive')
-    # Route cache to persistent Google Drive folder
-    DEFAULT_CACHE_DIR = Path("/content/drive/MyDrive/UST")
-else:
-    # Use standard local directory for Jupyter/VSCode
-    DEFAULT_CACHE_DIR = Path.cwd() / "cache" / "UST"
 
-def UST_Data(start_date=date(2025,1,2),end_date=pd.Timestamp.now().date(),
-              name='T-Bill', cache_dir=DEFAULT_CACHE_DIR):
-    """
-    Fetches historical T-Bill data from local Parquet cache or GitHub Static Repo.
+def get_default_cache_dir() -> Path:
+    if "google.colab" in sys.modules:
+        from google.colab import drive
 
-    Args:
-        start_date (datetime.date): The first date to retrieve prices.
-        end_data (datetime.date): Last first date to retrieve prices.
-        cache_dir (Path): Local directory to store/retrieve cached Parquet files.
+        drive.mount("/content/drive", force_remount=False)
+        return Path("/content/drive/MyDrive/UST")
+    return Path.cwd() / "cache" / "UST"
 
-    Returns:
-        tuple: (pandas.DataFrame) 
-               
-        tuple: (str) if the request fails or data is missing.
-    """
 
-    def make_date(date_value):
-        if not isinstance(date_value, (datetime, date)):
-            try:
-                date_value = pd.Timestamp(date_value).date()
-            except Exception as e:
-                print(f"wrong type for date: {e}")
-                return None
-        else:
-            try:
-                date_value = date_value.date()
-            except AttributeError:
-                pass
+def _make_date(date_value) -> date | None:
+    if isinstance(date_value, datetime):
+        return date_value.date()
+    if isinstance(date_value, date):
         return date_value
-
-    # Normalize Dates
-    start_date = make_date(start_date)
-    end_date= make_date(start_date)
-    if not start_date or end_date:
-        return "Invalid date format"
-
-
-    
-    if start_date > date.today():
-        return "start_date is in the future"
-    if start_date>end_date
-        return 'start_date>end_date'
+    try:
+        return pd.Timestamp(date_value).date()
+    except Exception as e:
+        print(f"wrong type for date: {e}")
+        return None
 
 
+def UST_Data(
+    start_date=date(2025, 1, 2),
+    end_date=None,
+    name: str = "T-Bill",
+    cache_dir: Path | None = None,
+) -> pd.DataFrame:
+    """Fetch historical UST rate data from local/Drive Parquet cache or GitHub repo."""
+    if end_date is None:
+        end_date = pd.Timestamp.now().date()
 
-    # 3. Standardize Parquet Filename 
+    start_d = _make_date(start_date)
+    end_d = _make_date(end_date)
+
+    if not start_d or not end_d:
+        raise ValueError("Invalid date format for start_date or end_date.")
+    if start_d > date.today():
+        raise ValueError("start_date is in the future.")
+    if start_d > end_d:
+        raise ValueError("start_date must be on or before end_date.")
+
+    target_cache_dir = (
+        Path(cache_dir) if cache_dir is not None else get_default_cache_dir()
+    )
+    target_cache_dir.mkdir(parents=True, exist_ok=True)
+
     filename = f"{name}.parquet"
-    
-    # Ensure local cache folder exists
-    cache_path = Path(cache_dir)
-    cache_path.mkdir(parents=True, exist_ok=True)
-    file_path = cache_path / filename
+    file_path = target_cache_dir / filename
 
-    df = None
-
-    # 4. Tier 1: Check Local/Drive Cache First
     if file_path.exists():
         df = pd.read_parquet(file_path)
-        df_selected=df.loc[start_date:end_date].copy()
-        
-    # 5. Tier 2: Fetch from GitHub Static Repo if not in cache
     else:
         github_url = f"{GITHUB_RAW_BASE_URL}/{filename}"
-        try:
-            # Fetch raw binary data from GitHub
-            response = requests.get(github_url, timeout=10)
-            response.raise_for_status()
-            
-            # Read bytes directly into Pandas
-            df = pd.read_parquet(BytesIO(response.content))
-            df_selected=df.loc[start_date:end_date].copy()
-            # Save a copy to Google Drive/Local cache to bypass GitHub next time
-            df.to_parquet(file_path, index=False)
-            
-        except requests.exceptions.HTTPError as e:
-            if response.status_code == 404:
-                return f"Data for {price_date} not found in GitHub Repo: {filename}", None, None
-            return f"HTTP Error fetching from GitHub: {e}", None, None
-        except Exception as e:
-            return f"Error loading Parquet data: {e}", None, None
+        response = requests.get(github_url, timeout=10)
+        if response.status_code == 404:
+            raise FileNotFoundError(
+                f"Data for {name} ({start_d} to {end_d}) not found in GitHub repo: {filename}"
+            )
+        response.raise_for_status()
 
+        df = pd.read_parquet(BytesIO(response.content))
+        df.to_parquet(file_path)
 
+    if not isinstance(df.index, pd.DatetimeIndex) and "Date" in df.columns:
+        df = df.set_index(pd.to_datetime(df["Date"])).sort_index()
 
-    return df_selected
-
+    return df.loc[str(start_d) : str(end_d)].copy()
 
 
